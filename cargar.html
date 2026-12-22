@@ -222,6 +222,7 @@ onAuthStateChanged(auth, async user => {
     st.cat = st.cat || st.usuario.categorias[0] || null;
     st.vista = "rutinas";
     await cargarConfig();
+    st.w = semanaActualN(st.tempConfig, st.cat);
     await cargarSesiones();
     render();
   }catch(e){ console.error("Auth error",e); st.vista="login"; render(); }
@@ -283,6 +284,7 @@ async function cargarPapelera(){
 function render(){
   document.getElementById("app").innerHTML = vista();
   bindEvents();
+  document.querySelectorAll(".sem-scroll button.on").forEach(function(b){ b.scrollIntoView({inline:"center",block:"nearest"}); });
 }
 
 function vista(){
@@ -1278,7 +1280,7 @@ function fmtJugador(apellido, nombre){
 // Fecha de hoy en hora Argentina (GMT-3), formato YYYY-MM-DD
 function hoyAR(){ return new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Argentina/Buenos_Aires"}).format(new Date()); }
 
-function semInicialCat(){ return esEntrenador() ? semanaActualN(st.tempConfig, st.cat) : 1; }
+function semInicialCat(){ return semanaActualN(st.tempConfig, st.cat); }
 
 function recargarSegCat(){
   if(st.vista!=="seguimiento") return false;
