@@ -284,7 +284,7 @@ async function cargarPapelera(){
 function render(){
   document.getElementById("app").innerHTML = vista();
   bindEvents();
-  document.querySelectorAll(".sem-scroll button.on").forEach(function(b){ b.scrollIntoView({inline:"center",block:"nearest"}); });
+  document.querySelectorAll(".sem-scroll").forEach(function(c){ var b=c.querySelector("button.on"); if(b){ var cr=c.getBoundingClientRect(), br=b.getBoundingClientRect(); c.scrollLeft += (br.left-cr.left)-(c.clientWidth-br.width)/2; } });
 }
 
 function vista(){
