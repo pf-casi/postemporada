@@ -1270,7 +1270,22 @@ function tablasEditorRow(t, ti){
 
 // ── SEGUIMIENTO ────────────────────────────────────────────
 var stSeg = { registros:[], sesiones:[], cargando:false, err:"", vista:"semana", semSeg:1, filtro:"todos", detChico:null };
+stSeg.orden = (function(){ try{ return localStorage.getItem("casi-seg-orden")==="menos"?"menos":"az"; }catch(e){ return "az"; } })();
 var stPF  = { lista:[], cargando:false, err:"" };
+
+function segCmpNombre(a,b){
+  return (a.apellido||"").localeCompare(b.apellido||"","es",{sensitivity:"base"}) ||
+         (a.nombre||"").localeCompare(b.nombre||"","es",{sensitivity:"base"});
+}
+function segOrdenar(list, cant){
+  return list.sort(stSeg.orden==="menos" ? function(a,b){ return (cant(a)-cant(b))||segCmpNombre(a,b); } : segCmpNombre);
+}
+function segOrdenBar(){
+  return '<div class="seg-filtro-bar">'+
+    '<button class="'+(stSeg.orden==="az"?"on":"")+'" data-seg-orden="az">A–Z</button>'+
+    '<button class="'+(stSeg.orden==="menos"?"on":"")+'" data-seg-orden="menos">Menos hechas</button>'+
+  '</div>';
+}
 
 function fmtJugador(apellido, nombre){
   if(apellido) return apellido+", "+nombre;
@@ -1456,7 +1471,7 @@ function segVistaSemana(semanas){
       jugMap[k]={nombre:r0?r0.nombre||k:k,apellido:r0?r0.apellido||"":"",email:r0?r0.email||"":"",done:new Set()};
     }
   });
-  var jugList=Object.values(jugMap).sort((a,b)=>a.done.size-b.done.size);
+  var jugList=segOrdenar(Object.values(jugMap), j=>j.done.size);
   var totalReg=jugList.length;
   var activos=jugList.filter(j=>j.done.size>0).length;
   var hechas=jugList.reduce((s,j)=>s+j.done.size,0);
@@ -1471,7 +1486,7 @@ function segVistaSemana(semanas){
     '<button class="'+(stSeg.filtro==="todos"?"on":"")+'" data-seg-filtro="todos">Todos</button>'+
     '<button class="'+(stSeg.filtro==="sin-actividad"?"on":"")+'" data-seg-filtro="sin-actividad">Sin actividad</button>'+
     '<button class="'+(stSeg.filtro==="completos"?"on":"")+'" data-seg-filtro="completos">Completos</button>'+
-  '</div>';
+  '</div>'+segOrdenBar();
 
   var filtrados=jugList;
   if(stSeg.filtro==="sin-actividad") filtrados=jugList.filter(j=>j.done.size===0);
@@ -1518,9 +1533,7 @@ function segVistaAcumulado(){
     if(!jugMap[k].regsBySem[r.semana]) jugMap[k].regsBySem[r.semana]=[];
     jugMap[k].regsBySem[r.semana].push(r);
   });
-  var jugList=Object.values(jugMap).sort(function(a,b){
-    return a.hecho.size-b.hecho.size; // menor cumplimiento primero
-  });
+  var jugList=segOrdenar(Object.values(jugMap), j=>j.hecho.size);
   var totalReg=jugList.length;
   var totalHechas=jugList.reduce((s,j)=>s+j.hecho.size,0);
   var pctTotal=totalPos*totalReg>0?Math.round(100*totalHechas/(totalPos*totalReg)):0;
@@ -1540,7 +1553,7 @@ function segVistaAcumulado(){
     '<div class="seg-stat"><div class="seg-stat-n">'+totalReg+'</div><div class="seg-stat-l">Registrados</div></div>'+
     '<div class="seg-stat"><div class="seg-stat-n">'+pctTotal+'%</div><div class="seg-stat-l">Cumplimiento</div></div>'+
     '<div class="seg-stat"><div class="seg-stat-n">'+sinAct2+'</div><div class="seg-stat-l">2 sem. sin actividad</div></div>'+
-  '</div>';
+  '</div>'+segOrdenBar();
   h+='<div>';
   if(!jugList.length) h+='<div class="vacio">Sin registros aún.</div>';
   jugList.forEach(function(j){
@@ -1833,7 +1846,7 @@ function bindEvents(){
 }
 
 function onClickApp(ev){
-  var t = ev.target.closest("[data-act],[data-tab],[data-w],[data-cat],[data-alt-cat],[data-abrir],[data-cerrar],[data-panel-ses],[data-panel-ej],[data-panel-pegar],[data-add-ej],[data-add-bloque],[data-ej-nota],[data-ej-video],[data-ej-subir],[data-ej-bajar],[data-ej-del],[data-act-ses-dup],[data-act-ses-historial],[data-act-ord],[data-act-ses-otra-cat],[data-act-ses-conv-libre],[data-act-ses-desp],[data-act-ses-descartar],[data-act-ses-del],[data-restaurar],[data-restaurar-ver],[data-seg-vista],[data-seg-sem],[data-seg-filtro],[data-seg-det],[data-tbl-del],[data-tbl-addfila],[data-tbl-delfila],[data-tbl-addcol],[data-pf-uid],[data-borrar-regs],[data-borrar-reg-id]");
+  var t = ev.target.closest("[data-act],[data-tab],[data-w],[data-cat],[data-alt-cat],[data-abrir],[data-cerrar],[data-panel-ses],[data-panel-ej],[data-panel-pegar],[data-add-ej],[data-add-bloque],[data-ej-nota],[data-ej-video],[data-ej-subir],[data-ej-bajar],[data-ej-del],[data-act-ses-dup],[data-act-ses-historial],[data-act-ord],[data-act-ses-otra-cat],[data-act-ses-conv-libre],[data-act-ses-desp],[data-act-ses-descartar],[data-act-ses-del],[data-restaurar],[data-restaurar-ver],[data-seg-vista],[data-seg-sem],[data-seg-filtro],[data-seg-det],[data-tbl-del],[data-tbl-addfila],[data-tbl-delfila],[data-tbl-addcol],[data-pf-uid],[data-borrar-regs],[data-borrar-reg-id],[data-seg-orden]");
   if(!t||t.disabled) return;
   var d = t.dataset;
 
@@ -1915,6 +1928,7 @@ function onClickApp(ev){
   if(d.segVista){ stSeg.vista=d.segVista; render(); return; }
   if(d.segSem){ stSeg.semSeg=+d.segSem; render(); return; }
   if(d.segFiltro){ stSeg.filtro=d.segFiltro; render(); return; }
+  if(d.segOrden){ stSeg.orden=d.segOrden==="menos"?"menos":"az"; try{ localStorage.setItem("casi-seg-orden",stSeg.orden); }catch(e){} render(); return; }
   if(d.segDet){ st.panel={tipo:"det-chico",email:d.segDet}; render(); return; }
   if(d.act==="seg-exportar"){ exportarCSV(); return; }
 
