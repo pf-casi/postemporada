@@ -24,7 +24,10 @@ import {
   assertSucceeds,
   assertFails,
 } from "@firebase/rules-unit-testing";
-import { serverTimestamp, setDoc, doc, deleteDoc } from "firebase/firestore";
+import {
+  serverTimestamp, setDoc, doc, deleteDoc,
+  getDoc, getDocs, updateDoc, collection, query, where,
+} from "firebase/firestore";
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const rules = readFileSync(resolve(__dir, "../firestore.rules"), "utf8");
@@ -132,4 +135,161 @@ it("10. PF no puede borrar un registro → rechazado", async () => {
 it("11. Sin usuario no puede borrar → rechazado", async () => {
   const ctx = testEnv.unauthenticatedContext();
   await assertFails(deleteDoc(doc(ctx.firestore(), "registros", REG_ID_DEL)));
+});
+
+// ── Roles: entrenador, PF, admin, rol desconocido e inactivo ──
+// Los usuarios reales guardan categorias como lista (["M17"]).
+async function sembrarRoles() {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, "usuarios", "ent17-uid"),
+      { activo: true, rol: "entrenador", categorias: ["M17"], nombre: "Ent", email: "ent@casi.com" });
+    await setDoc(doc(db, "usuarios", "pf17-uid"),
+      { activo: true, rol: "profe", categorias: ["M17"], nombre: "Pf", email: "pf@casi.com" });
+    await setDoc(doc(db, "usuarios", "adm-uid"),
+      { activo: true, rol: "admin", categorias: [], nombre: "Adm", email: "adm@casi.com" });
+    await setDoc(doc(db, "usuarios", "raro-uid"),
+      { activo: true, rol: "invitado", categorias: ["M17"], nombre: "Raro", email: "raro@casi.com" });
+    await setDoc(doc(db, "usuarios", "pf-inactivo-uid"),
+      { activo: false, rol: "profe", categorias: ["M17"], nombre: "PfInact", email: "pfi@casi.com" });
+    await setDoc(doc(db, "usuarios", "ent-inactivo-uid"),
+      { activo: false, rol: "entrenador", categorias: ["M17"], nombre: "EntInact", email: "enti@casi.com" });
+
+    await setDoc(doc(db, "sesiones", "ses-m17"),
+      { categoria: "M17", tipo: "campo", semana: 1, orden: 1, eliminado: false, publicado: true, nombre: "S1" });
+    await setDoc(doc(db, "sesiones", "ses-m14"),
+      { categoria: "M14", tipo: "campo", semana: 1, orden: 1, eliminado: false, publicado: true, nombre: "S1" });
+    await setDoc(doc(db, "registros", "reg-m17"),
+      { ...BASE, categoria: "M17", tipo: "campo", ts: new Date() });
+    await setDoc(doc(db, "registros", "reg-m14"),
+      { ...BASE, categoria: "M14", tipo: "campo", ts: new Date() });
+    await setDoc(doc(db, "semanas", "M17_1"), { categoria: "M17", n: 1, notaGym: "x" });
+    await setDoc(doc(db, "tablas", "M17"), { tablas: [] });
+    await setDoc(doc(db, "config", "estado"), { ultimoCambio: new Date() });
+    await setDoc(doc(db, "config", "temporada"), { nombre: "T", inicio: "2026-12-14", fin: "2027-02-14" });
+  });
+}
+
+beforeEach(sembrarRoles);
+
+function dbDe(uid) {
+  return testEnv.authenticatedContext(uid).firestore();
+}
+const regsDe = (db, cat) => getDocs(query(collection(db, "registros"), where("categoria", "==", cat)));
+const sesDe = (db, cat) => getDocs(query(collection(db, "sesiones"), where("categoria", "==", cat)));
+
+// Entrenador M17
+it("12. Entrenador M17 lee registros de M17 → permitido", async () => {
+  await assertSucceeds(regsDe(dbDe("ent17-uid"), "M17"));
+  await assertSucceeds(getDoc(doc(dbDe("ent17-uid"), "registros", "reg-m17")));
+});
+
+it("13. Entrenador M17 lee sesiones de M17 → permitido", async () => {
+  await assertSucceeds(sesDe(dbDe("ent17-uid"), "M17"));
+  await assertSucceeds(getDoc(doc(dbDe("ent17-uid"), "sesiones", "ses-m17")));
+});
+
+it("14. Entrenador M17 no lee registros ni sesiones de M14 → rechazado", async () => {
+  await assertFails(regsDe(dbDe("ent17-uid"), "M14"));
+  await assertFails(sesDe(dbDe("ent17-uid"), "M14"));
+  await assertFails(getDoc(doc(dbDe("ent17-uid"), "registros", "reg-m14")));
+  await assertFails(getDoc(doc(dbDe("ent17-uid"), "sesiones", "ses-m14")));
+});
+
+it("15. Entrenador M17 no crea, edita ni borra sesiones → rechazado", async () => {
+  const db = dbDe("ent17-uid");
+  await assertFails(setDoc(doc(db, "sesiones", "ses-nueva"),
+    { categoria: "M17", tipo: "campo", semana: 1, orden: 2, eliminado: false }));
+  await assertFails(updateDoc(doc(db, "sesiones", "ses-m17"), { nombre: "cambiado" }));
+  await assertFails(deleteDoc(doc(db, "sesiones", "ses-m17")));
+});
+
+it("16. Entrenador M17 no escribe semanas ni tablas → rechazado", async () => {
+  const db = dbDe("ent17-uid");
+  await assertFails(setDoc(doc(db, "semanas", "M17_2"), { categoria: "M17", n: 2 }));
+  await assertFails(updateDoc(doc(db, "semanas", "M17_1"), { notaGym: "cambiada" }));
+  await assertFails(deleteDoc(doc(db, "semanas", "M17_1")));
+  await assertFails(setDoc(doc(db, "tablas", "M17"), { tablas: [1] }));
+  await assertFails(deleteDoc(doc(db, "tablas", "M17")));
+});
+
+it("17. Entrenador M17 no edita ni borra registros de M17 → rechazado", async () => {
+  const db = dbDe("ent17-uid");
+  await assertFails(updateDoc(doc(db, "registros", "reg-m17"), { nombre: "Otro" }));
+  await assertFails(deleteDoc(doc(db, "registros", "reg-m17")));
+});
+
+it("18. Entrenador M17 no actualiza config/estado ni config/temporada → rechazado", async () => {
+  const db = dbDe("ent17-uid");
+  await assertFails(updateDoc(doc(db, "config", "estado"), { ultimoCambio: serverTimestamp() }));
+  await assertFails(setDoc(doc(db, "config", "temporada"), { nombre: "Hack" }, { merge: true }));
+});
+
+it("19. Entrenador M17 no lee usuarios ajenos ni la colección → rechazado", async () => {
+  const db = dbDe("ent17-uid");
+  await assertFails(getDocs(collection(db, "usuarios")));
+  await assertFails(getDoc(doc(db, "usuarios", "pf17-uid")));
+  await assertSucceeds(getDoc(doc(db, "usuarios", "ent17-uid")));
+});
+
+it("20. Entrenador M17 no puede cambiarse el rol a sí mismo → rechazado", async () => {
+  await assertFails(updateDoc(doc(dbDe("ent17-uid"), "usuarios", "ent17-uid"), { rol: "admin" }));
+});
+
+// PF M17
+it("21. PF M17 lee y edita sesiones de M17 → permitido", async () => {
+  const db = dbDe("pf17-uid");
+  await assertSucceeds(sesDe(db, "M17"));
+  await assertSucceeds(updateDoc(doc(db, "sesiones", "ses-m17"), { nombre: "cambiado" }));
+});
+
+it("22. PF M17 no lee ni edita sesiones de M14 → rechazado", async () => {
+  const db = dbDe("pf17-uid");
+  await assertFails(sesDe(db, "M14"));
+  await assertFails(updateDoc(doc(db, "sesiones", "ses-m14"), { nombre: "cambiado" }));
+});
+
+it("23. PF M17 lee registros de M17 y actualiza config/estado → permitido", async () => {
+  const db = dbDe("pf17-uid");
+  await assertSucceeds(regsDe(db, "M17"));
+  await assertSucceeds(updateDoc(doc(db, "config", "estado"), { ultimoCambio: serverTimestamp() }));
+});
+
+it("24. PF M17 no borra registros de M17 → rechazado", async () => {
+  await assertFails(deleteDoc(doc(dbDe("pf17-uid"), "registros", "reg-m17")));
+});
+
+// Admin
+it("25. Admin lee y edita todo lo de antes → permitido", async () => {
+  const db = dbDe("adm-uid");
+  await assertSucceeds(regsDe(db, "M14"));
+  await assertSucceeds(sesDe(db, "M14"));
+  await assertSucceeds(updateDoc(doc(db, "sesiones", "ses-m14"), { nombre: "cambiado" }));
+  await assertSucceeds(setDoc(doc(db, "semanas", "M14_1"), { categoria: "M14", n: 1 }));
+  await assertSucceeds(setDoc(doc(db, "tablas", "M14"), { tablas: [] }));
+  await assertSucceeds(updateDoc(doc(db, "config", "estado"), { ultimoCambio: serverTimestamp() }));
+  await assertSucceeds(setDoc(doc(db, "config", "temporada"), { nombre: "T2" }, { merge: true }));
+  await assertSucceeds(getDocs(collection(db, "usuarios")));
+  await assertSucceeds(updateDoc(doc(db, "usuarios", "ent17-uid"), { rol: "profe" }));
+  await assertSucceeds(deleteDoc(doc(db, "registros", "reg-m14")));
+});
+
+// Rol desconocido e inactivos
+it("26. Usuario con rol desconocido no lee nada → rechazado", async () => {
+  const db = dbDe("raro-uid");
+  await assertFails(regsDe(db, "M17"));
+  await assertFails(sesDe(db, "M17"));
+  await assertFails(getDoc(doc(db, "semanas", "M17_1")));
+  await assertFails(getDoc(doc(db, "tablas", "M17")));
+  await assertFails(getDocs(collection(db, "usuarios")));
+  await assertFails(updateDoc(doc(db, "config", "estado"), { ultimoCambio: serverTimestamp() }));
+});
+
+it("27. Usuarios inactivos (PF y entrenador) no leen nada → rechazado", async () => {
+  for (const uid of ["pf-inactivo-uid", "ent-inactivo-uid"]) {
+    const db = dbDe(uid);
+    await assertFails(regsDe(db, "M17"));
+    await assertFails(sesDe(db, "M17"));
+    await assertFails(getDoc(doc(db, "config", "temporada")));
+  }
 });

@@ -24,6 +24,12 @@ service cloud.firestore {
     function tieneCat(cat) {
       return esAdmin() || (esPF() && cat in misCats());
     }
+    function esEntrenador() {
+      return activo() && miDoc().data.rol == 'entrenador';
+    }
+    function puedeLeer(cat) {
+      return tieneCat(cat) || (esEntrenador() && cat in misCats());
+    }
 
     function validarRegistro(d) {
       return d.categoria is string
@@ -65,7 +71,7 @@ service cloud.firestore {
     }
     match /config/estado {
       allow read: if activo();
-      allow update: if activo()
+      allow update: if (esAdmin() || esPF())
         && request.resource.data.keys().hasOnly(['ultimoCambio'])
         && request.resource.data.ultimoCambio == request.time;
       allow create: if esAdmin();
@@ -84,7 +90,7 @@ service cloud.firestore {
 
     // ── sesiones ──────────────────────────────────────────────
     match /sesiones/{sesId} {
-      allow read: if tieneCat(resource.data.categoria);
+      allow read: if puedeLeer(resource.data.categoria);
       allow create: if tieneCat(request.resource.data.categoria);
       allow update: if tieneCat(resource.data.categoria)
         && tieneCat(request.resource.data.categoria);
@@ -102,7 +108,7 @@ service cloud.firestore {
       allow create: if validarRegistro(request.resource.data);
       allow update: if false;
       allow delete: if esAdmin();
-      allow read: if tieneCat(resource.data.categoria);
+      allow read: if puedeLeer(resource.data.categoria);
     }
   }
 }
