@@ -264,7 +264,13 @@ async function cargarSesiones(){
       where("eliminado","==",false)
     );
     const snap = await getDocs(q);
-    st.sesiones = snap.docs.map(d=>({id:d.id,...d.data()}));
+    st.sesiones = snap.docs.map(d=>{
+      var s = {id:d.id,...d.data()};
+      // Sesión trabada (sin publicar pero con borrador): en memoria se trabaja sobre el
+      // borrador, que es lo que se ve en pantalla. Acá no se escribe nada en Firestore.
+      if(s.publicado!==true && s.borrador) s = {...s, ...contenidoBorrador(s.borrador), borrador:null};
+      return s;
+    });
     st.sesiones.sort((a,b)=>(a.orden||0)-(b.orden||0));
   }catch(e){ console.error(e); }
 }
@@ -474,6 +480,11 @@ function vistaRutinas(){
 
   h += tabBar();
   return h;
+}
+
+// Campos de un borrador que pasan a los campos principales de la sesión
+function contenidoBorrador(b){
+  return {nombre:b.nombre||"", resumen:b.resumen||"", bloques:b.bloques||[]};
 }
 
 function tieneBorador(ses){
@@ -787,6 +798,7 @@ async function guardarBorrador(sesId){
         nombre: borrador.nombre,
         resumen: borrador.resumen||"",
         bloques: borrador.bloques,
+        borrador: null, // sin publicar no debe quedar borrador (destraba sesiones viejas)
         actualizado: serverTimestamp(),
         actualizadoPor: st.usuario.uid
       });
@@ -795,7 +807,7 @@ async function guardarBorrador(sesId){
     var idx2 = st.sesiones.findIndex(s=>s.id===sesId);
     if(idx2>=0){
       if(ses.publicado) st.sesiones[idx2].borrador = borrador;
-      else { st.sesiones[idx2].nombre=borrador.nombre; st.sesiones[idx2].resumen=borrador.resumen||""; st.sesiones[idx2].bloques=borrador.bloques; }
+      else { st.sesiones[idx2].nombre=borrador.nombre; st.sesiones[idx2].resumen=borrador.resumen||""; st.sesiones[idx2].bloques=borrador.bloques; st.sesiones[idx2].borrador=null; }
     }
     mostrarGuardado();
   }catch(e){ console.error("guardarBorrador",e); }
@@ -867,6 +879,12 @@ async function publicarPendientes(){
   var pendientes = st.sesiones.filter(pendienteDePublicar);
   if(!pendientes.length) return;
   var lista = pendientes.map(s=>etiquetaSesion(s)+(sesionVacia(s)?" (vacía)":""));
+  // Copia de lo que el profe ve y confirma: se publica exactamente esto.
+  // Un día libre sin publicar no lleva nombre, resumen ni bloques.
+  var copias = pendientes.map(s=>{
+    if(!s.borrador && (s.publicado===true || s.libre)) return {};
+    return JSON.parse(JSON.stringify(contenidoBorrador(s.borrador || s)));
+  });
   if(!confirm("Vas a publicar:\n\n"+lista.join("\n")+"\n\n¿Confirmás?")) return;
   var uid = st.usuario.uid;
   st.publicando = true;
@@ -879,11 +897,6 @@ async function publicarPendientes(){
       var ses = pendientes[i];
       var enviado = false; // true cuando la escritura ya salió hacia Firestore
       try{
-        var datos = ses.borrador ? {
-          nombre: ses.borrador.nombre||"",
-          resumen: ses.borrador.resumen||"",
-          bloques: ses.borrador.bloques||[],
-        } : {};
         var ref = doc(db,"sesiones",ses.id);
         var prev = await conLimite(getDoc(ref));
         if(!prev.exists()) throw {code:"sesion-inexistente"};
@@ -892,7 +905,7 @@ async function publicarPendientes(){
         var lote = writeBatch(db);
         lote.set(doc(collection(ref,"versiones")), {...prev.data(), guardadoEn:serverTimestamp(), guardadoPor:uid});
         lote.update(ref, {
-          ...datos,
+          ...copias[i],
           publicado: true,
           borrador: null,
           actualizado: serverTimestamp(),
@@ -1014,10 +1027,40 @@ async function eliminarSesion(id){
 }
 
 async function despublicarSesion(id){
-  await updateDoc(doc(db,"sesiones",id),{publicado:false,actualizado:serverTimestamp(),actualizadoPor:st.usuario.uid});
-  await marcarCambio();
-  st.panel=null;
-  await cargarSesiones(); render();
+  if(st.despublicando) return; // evita versiones duplicadas por un doble toque
+  st.despublicando = true;
+  try{
+    var uid = st.usuario.uid;
+    // Si quedó un nombre recién escrito sin guardar, se guarda antes
+    if(document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    var ses = st.sesiones.find(s=>s.id===id);
+    try{
+      var ref = doc(db,"sesiones",id);
+      var prev = await conLimite(getDoc(ref));
+      if(!prev.exists()) throw {code:"sesion-inexistente"};
+      var borr = (ses && ses.borrador) || prev.data().borrador;
+      var cambios = {publicado:false, actualizado:serverTimestamp(), actualizadoPor:uid};
+      var lote = writeBatch(db);
+      if(borr){
+        // El borrador reemplaza lo publicado: antes se guarda la versión anterior (Historial)
+        lote.set(doc(collection(ref,"versiones")), {...prev.data(), guardadoEn:serverTimestamp(), guardadoPor:uid});
+        Object.assign(cambios, contenidoBorrador(borr), {borrador:null});
+      }
+      lote.update(ref, cambios);
+      await conLimite(lote.commit()); // va todo junto o no va nada
+    }catch(e){
+      console.error("despublicarSesion", id, e);
+      alert("No se pudo despublicar. Revisá la conexión y probá de nuevo.");
+      return;
+    }
+    // Ya se despublicó: si el aviso a la web falla o no responde, igual se actualiza la pantalla
+    try{ await conLimite(marcarCambio()); }
+    catch(e){ console.error("despublicarSesion: aviso web", e); }
+    st.panel=null;
+    await cargarSesiones(); render();
+  }finally{
+    st.despublicando = false;
+  }
 }
 
 async function descartarBorrador(id){
