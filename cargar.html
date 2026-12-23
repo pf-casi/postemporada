@@ -375,8 +375,8 @@ function vistaRutinas(){
   var sem = semDatos(st.w);
   var libreEsteTab = st.tipo==="campo" ? !!sem.libreCampo : !!sem.libreGym;
 
-  // Sesiones con borrador pendiente
-  var pendientes = st.sesiones.filter(s=>!s.libre && tieneBorador(s));
+  // Sesiones pendientes de publicar
+  var pendientes = st.sesiones.filter(pendienteDePublicar);
 
   var h = '<div class="contenido">';
   // Pastillas de semana + botón ⋯ Semana
@@ -425,6 +425,9 @@ function vistaRutinas(){
         } else {
           chip = '<span class="chip-estado chip-bor">Borrador</span>';
         }
+      } else if(!ses.publicado){
+        // Día libre que todavía no está en la web
+        chip = '<span class="chip-estado chip-bor">Borrador</span>';
       }
       // Renderizar tarjeta base con renderTarjeta de render.js
       var sesDatos = datosPF(ses); // usa borrador si existe, sino campos normales
@@ -475,6 +478,12 @@ function vistaRutinas(){
 
 function tieneBorador(ses){
   return !!ses.borrador;
+}
+
+// Pendiente de publicar: nunca publicada (o despublicada) o con cambios en borrador.
+// Incluye los días libres: la web solo muestra lo publicado.
+function pendienteDePublicar(ses){
+  return !ses.eliminado && (ses.publicado!==true || tieneBorador(ses));
 }
 
 function datosPF(ses){
@@ -829,17 +838,36 @@ function motivoFallo(e){
   return m[code] || "error inesperado (código "+code+")";
 }
 
-// "Semana 3 (Campo): Nombre"; sin nombre se usa "Sesión 2" o "Día 2"
+// "PS, Semana 3 (Campo): Nombre"; sin nombre se usa "Sesión 2" o "Día 2".
+// Los días libres dicen "Día libre" y el motivo, si lo hay.
 function etiquetaSesion(ses){
-  var nombre = String((ses.borrador&&ses.borrador.nombre)||ses.nombre||"").trim();
+  var datos = ses.borrador || ses; // lo que se va a publicar
+  var nombre = String(datos.nombre||"").trim();
   if(!nombre) nombre = (ses.tipo==="gym"?"Día ":"Sesión ")+(ses.orden||"?");
-  return "Semana "+ses.semana+" ("+(ses.tipo==="gym"?"Gimnasio":"Campo")+"): "+nombre;
+  if(ses.libre){
+    var motivo = String(ses.motivo||"").trim();
+    nombre = "Día libre"+(motivo?" ("+motivo+")":"");
+  }
+  return ses.categoria+", Semana "+ses.semana+" ("+(ses.tipo==="gym"?"Gimnasio":"Campo")+"): "+nombre;
+}
+
+// Sin nombre y sin ningún ejercicio con nombre (un día libre no cuenta como vacío)
+function sesionVacia(ses){
+  if(ses.libre) return false;
+  var datos = ses.borrador || ses;
+  if(String(datos.nombre||"").trim()) return false;
+  return !(datos.bloques||[]).some(b=>(b.ejercicios||[]).some(e=>String(e.nombre||"").trim()));
 }
 
 async function publicarPendientes(){
   if(st.publicando) return; // evita publicar dos veces por un doble toque
-  var pendientes = st.sesiones.filter(s=>!s.libre && tieneBorador(s));
+  // Si quedó un campo abierto (nombre de sesión), se guarda antes de armar la lista.
+  // Firestore aplica las escrituras en orden: este guardado llega antes que la publicación.
+  if(document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  var pendientes = st.sesiones.filter(pendienteDePublicar);
   if(!pendientes.length) return;
+  var lista = pendientes.map(s=>etiquetaSesion(s)+(sesionVacia(s)?" (vacía)":""));
+  if(!confirm("Vas a publicar:\n\n"+lista.join("\n")+"\n\n¿Confirmás?")) return;
   var uid = st.usuario.uid;
   st.publicando = true;
   st.avisoPublicado = false;
