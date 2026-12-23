@@ -610,15 +610,12 @@ function vistaPanel(){
 
   } else if(p.tipo==="ses-opts"){
     var ses = st.sesiones.find(s=>s.id===p.sesId)||{};
-    var cats = st.usuario.rol==="admin" ? CATS_TODAS : (st.usuario.categorias||[]);
-    var otraCat = cats.find(c=>c!==st.cat);
     h += '<div class="panel">'+
       '<div class="panel-head"><h3>Sesión</h3><button data-act="cerrar-panel">✕</button></div>'+
       '<button class="panel-item" data-act-ses-dup="'+p.sesId+'">Duplicar</button>'+
       '<button class="panel-item" data-act-ses-historial="'+p.sesId+'">Historial</button>'+
       '<button class="panel-item" data-act-ord="'+p.sesId+'" data-dir="-1">Subir</button>'+
       '<button class="panel-item" data-act-ord="'+p.sesId+'" data-dir="1">Bajar</button>'+
-      (otraCat ? '<button class="panel-item" data-act-ses-otra-cat="'+p.sesId+'">Copiar a '+esc(otraCat)+'</button>' : '')+
       (!ses.libre ? '<button class="panel-item" data-act-ses-conv-libre="'+p.sesId+'">Convertir en día libre</button>' : '')+
       (ses.publicado ? '<button class="panel-item" data-act-ses-desp="'+p.sesId+'">Despublicar</button>' : '')+
       (ses.publicado && ses.borrador ? '<button class="panel-item rojo" data-act-ses-descartar="'+p.sesId+'">Descartar cambios</button>' : '')+
@@ -1098,22 +1095,6 @@ async function copiarSemAnterior(){
   }
   st.panel=null;
   await cargarSesiones(); render();
-}
-
-async function copiarOtraCat(id){
-  var cats = st.usuario.rol==="admin" ? CATS_TODAS : (st.usuario.categorias||[]);
-  var otras = cats.filter(c=>c!==st.cat);
-  if(!otras.length) return;
-  var dest = otras[0];
-  var ses = st.sesiones.find(s=>s.id===id);
-  if(!ses) return;
-  var datos = datosPF(ses);
-  await addDoc(collection(db,"sesiones"),{
-    ...datos, id:undefined, categoria:dest, semana:st.w, publicado:false, eliminado:false, borrador:null,
-    actualizado:serverTimestamp(), actualizadoPor:st.usuario.uid
-  });
-  st.panel=null;
-  render();
 }
 
 async function mostrarHistorial(id){
@@ -2026,7 +2007,7 @@ function bindEvents(){
 }
 
 function onClickApp(ev){
-  var t = ev.target.closest("[data-act],[data-tab],[data-w],[data-cat],[data-alt-cat],[data-abrir],[data-cerrar],[data-panel-ses],[data-panel-ej],[data-panel-pegar],[data-add-ej],[data-add-bloque],[data-ej-nota],[data-ej-video],[data-ej-subir],[data-ej-bajar],[data-ej-del],[data-act-ses-dup],[data-act-ses-historial],[data-act-ord],[data-act-ses-otra-cat],[data-act-ses-conv-libre],[data-act-ses-desp],[data-act-ses-descartar],[data-act-ses-del],[data-restaurar],[data-restaurar-ver],[data-seg-vista],[data-seg-sem],[data-seg-filtro],[data-seg-det],[data-tbl-del],[data-tbl-addfila],[data-tbl-delfila],[data-tbl-addcol],[data-pf-uid],[data-borrar-regs],[data-borrar-reg-id],[data-seg-orden]");
+  var t = ev.target.closest("[data-act],[data-tab],[data-w],[data-cat],[data-alt-cat],[data-abrir],[data-cerrar],[data-panel-ses],[data-panel-ej],[data-panel-pegar],[data-add-ej],[data-add-bloque],[data-ej-nota],[data-ej-video],[data-ej-subir],[data-ej-bajar],[data-ej-del],[data-act-ses-dup],[data-act-ses-historial],[data-act-ord],[data-act-ses-conv-libre],[data-act-ses-desp],[data-act-ses-descartar],[data-act-ses-del],[data-restaurar],[data-restaurar-ver],[data-seg-vista],[data-seg-sem],[data-seg-filtro],[data-seg-det],[data-tbl-del],[data-tbl-addfila],[data-tbl-delfila],[data-tbl-addcol],[data-pf-uid],[data-borrar-regs],[data-borrar-reg-id],[data-seg-orden]");
   if(!t||t.disabled) return;
   var d = t.dataset;
 
@@ -2091,7 +2072,6 @@ function onClickApp(ev){
   if(d.actSesDup){ duplicarSesion(d.actSesDup); return; }
   if(d.actSesHistorial){ st.panel={tipo:"historial",sesId:d.actSesHistorial}; render(); mostrarHistorial(d.actSesHistorial); return; }
   if(d.actOrd){ reordenarSesion(d.actOrd, +d.dir); return; }
-  if(d.actSesOtraCat){ copiarOtraCat(d.actSesOtraCat); return; }
   if(d.actSesConvLibre){ st.panel={tipo:"motivo-libre",sesId:d.actSesConvLibre,motivo:""}; render(); return; }
   if(d.actSesDesp){ despublicarSesion(d.actSesDesp); return; }
   if(d.actSesDescartar){ descartarBorrador(d.actSesDescartar); return; }
