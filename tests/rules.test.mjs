@@ -26,7 +26,7 @@ import {
 } from "@firebase/rules-unit-testing";
 import {
   serverTimestamp, setDoc, doc, deleteDoc,
-  getDoc, getDocs, updateDoc, collection, query, where,
+  getDoc, getDocs, updateDoc, collection, query, where, writeBatch,
 } from "firebase/firestore";
 
 const __dir = dirname(fileURLToPath(import.meta.url));
@@ -292,4 +292,61 @@ it("27. Usuarios inactivos (PF y entrenador) no leen nada → rechazado", async 
     await assertFails(sesDe(db, "M17"));
     await assertFails(getDoc(doc(db, "config", "temporada")));
   }
+});
+
+// ── Borrado solo admin y publicación con lote ─────────────────
+it("28. PF M17 no borra tablas ni semanas de su categoría → rechazado", async () => {
+  const db = dbDe("pf17-uid");
+  await assertFails(deleteDoc(doc(db, "tablas", "M17")));
+  await assertFails(deleteDoc(doc(db, "semanas", "M17_1")));
+});
+
+it("29. PF M17 crea y edita tablas y semanas de M17 → permitido", async () => {
+  const db = dbDe("pf17-uid");
+  await assertSucceeds(updateDoc(doc(db, "tablas", "M17"), { tablas: [1] }));
+  await assertSucceeds(updateDoc(doc(db, "semanas", "M17_1"), { notaGym: "cambiada" }));
+  await assertSucceeds(setDoc(doc(db, "semanas", "M17_40"), { categoria: "M17", n: 40 }));
+  // La tabla se identifica por categoría: se quita para probar la creación
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await deleteDoc(doc(ctx.firestore(), "tablas", "M17"));
+  });
+  await assertSucceeds(setDoc(doc(db, "tablas", "M17"), { tablas: [] }));
+});
+
+// Deja 10 versiones previas en ses-m17
+async function sembrarVersiones() {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    for (let i = 1; i <= 10; i++) {
+      await setDoc(doc(db, "sesiones", "ses-m17", "versiones", "v" + i),
+        { categoria: "M17", nombre: "V" + i, guardadoEn: new Date(2026, 0, i) });
+    }
+  });
+}
+
+it("30. PF M17 no borra versiones ni sesiones → rechazado", async () => {
+  await sembrarVersiones();
+  const db = dbDe("pf17-uid");
+  await assertFails(deleteDoc(doc(db, "sesiones", "ses-m17", "versiones", "v1")));
+  await assertFails(deleteDoc(doc(db, "sesiones", "ses-m17")));
+});
+
+it("31. PF M17 publica con lote habiendo 10 o más versiones → permitido", async () => {
+  await sembrarVersiones();
+  const db = dbDe("pf17-uid");
+  const ref = doc(db, "sesiones", "ses-m17");
+  const lote = writeBatch(db);
+  lote.set(doc(collection(ref, "versiones")),
+    { categoria: "M17", nombre: "S1", guardadoEn: serverTimestamp(), guardadoPor: "pf17-uid" });
+  lote.update(ref, {
+    nombre: "S1 nueva", publicado: true, borrador: null,
+    actualizado: serverTimestamp(), actualizadoPor: "pf17-uid",
+  });
+  await assertSucceeds(lote.commit());
+});
+
+it("32. Admin borra tablas y semanas → permitido", async () => {
+  const db = dbDe("adm-uid");
+  await assertSucceeds(deleteDoc(doc(db, "tablas", "M17")));
+  await assertSucceeds(deleteDoc(doc(db, "semanas", "M17_1")));
 });

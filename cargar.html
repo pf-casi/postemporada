@@ -112,6 +112,9 @@ select.chip-cat{appearance:none;-webkit-appearance:none;background:#5BB8F5 url("
 /* ── Aviso publicado ───────────────────────────────────── */
 .aviso-pub{background:#EAF6FF;border:1px solid #5BB8F5;color:#0A0A0A;border-radius:8px;padding:10px 14px;margin:0 16px 10px;font-size:14px;display:flex;justify-content:space-between;align-items:center}
 .aviso-pub button{background:none;border:0;font-size:18px;cursor:pointer;padding:0;min-height:28px;min-width:28px}
+.aviso-pub.error{background:#FDECEC;border-color:#D64545;align-items:flex-start}
+.aviso-pub.error p{margin:8px 0 0}
+.aviso-pub.error ul{margin:4px 0 0;padding-left:18px}
 
 /* ── Panel desde abajo ─────────────────────────────────── */
 .panel-bg{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:100;display:flex;align-items:flex-end;justify-content:center}
@@ -164,7 +167,7 @@ import {
   onAuthStateChanged, browserLocalPersistence, setPersistence
 } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
 import {
-  collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
+  collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, writeBatch,
   query, where, orderBy, limit, startAfter, serverTimestamp, Timestamp
 } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 
@@ -188,6 +191,8 @@ var st = {
   panel: null,       // panel abierto: {tipo, ...datos}
   sesAbierta: null,  // id de sesión expandida
   avisoPublicado: false,
+  publicando: false,  // hay una publicación en curso
+  errPublicar: null,  // resultado con fallos de la última publicación
   err: "",
 };
 
@@ -203,7 +208,7 @@ var SUGS_GYM   = ["ENTRADA EN CALOR","BLOQUE A","BLOQUE B","BLOQUE C","BLOQUE D"
 render();
 setPersistence(auth, browserLocalPersistence).catch(()=>{});
 onAuthStateChanged(auth, async user => {
-  if(!user){ st.usuario=null; st.vista="login"; render(); return; }
+  if(!user){ st.usuario=null; st.errPublicar=null; st.vista="login"; render(); return; }
   try{
     const snap = await getDoc(doc(db,"usuarios",user.uid));
     if(!snap.exists()||!snap.data().activo){ st.errLogin="Tu usuario está desactivado. Hablá con Agustín."; await signOut(auth); return; }
@@ -387,6 +392,9 @@ function vistaRutinas(){
     h += '<div class="aviso-pub">Los chicos lo van a ver en hasta 15 minutos. <button data-act="cerrar-aviso">✕</button></div>';
   }
 
+  // Error al publicar
+  if(st.errPublicar) h += avisoErrorPublicar(st.errPublicar);
+
   // Semana libre
   if(libreEsteTab){
     h += '<div class="libre-label">Semana libre de '+(st.tipo==="campo"?"campo":"gimnasio")+'</div>';
@@ -457,7 +465,8 @@ function vistaRutinas(){
   // Botón Publicar sticky
   if(pendientes.length){
     var txt = pendientes.some(s=>s.publicado) ? "Publicar cambios ("+pendientes.length+")" : "Publicar ("+pendientes.length+")";
-    h += '<div class="btn-publicar-wrap"><button class="btn-publicar" data-act="publicar-pendientes">'+txt+'</button></div>';
+    if(st.publicando) txt = "Publicando…";
+    h += '<div class="btn-publicar-wrap"><button class="btn-publicar" data-act="publicar-pendientes"'+(st.publicando?" disabled":"")+'>'+txt+'</button></div>';
   }
 
   h += tabBar();
@@ -792,39 +801,139 @@ function mostrarGuardado(){
 }
 
 // ── PUBLICAR PENDIENTES ───────────────────────────────────
+// Sin conexión, las escrituras de Firestore no fallan: quedan esperando.
+// Por eso cada operación de red tiene un tiempo límite.
+var LIMITE_RED_MS = 20000;
+
+function conLimite(promesa){
+  return new Promise((ok, mal)=>{
+    var t = setTimeout(()=>mal({code:"tiempo-agotado"}), LIMITE_RED_MS);
+    promesa.then(
+      v=>{ clearTimeout(t); ok(v); },
+      e=>{ clearTimeout(t); mal(e); }
+    );
+  });
+}
+
+// Motivo del fallo en palabras simples
+function motivoFallo(e){
+  var m = {
+    "permission-denied":"sin permiso",
+    "unavailable":"sin conexión",
+    "resource-exhausted":"se alcanzó el límite de uso de Firebase",
+    "unauthenticated":"sesión vencida, volvé a entrar",
+    "sesion-inexistente":"la sesión ya no existe",
+    "tiempo-agotado":"la conexión no respondió"
+  };
+  var code = (e && (e.code||e.name)) || "desconocido";
+  return m[code] || "error inesperado (código "+code+")";
+}
+
+// "Semana 3 (Campo): Nombre"; sin nombre se usa "Sesión 2" o "Día 2"
+function etiquetaSesion(ses){
+  var nombre = String((ses.borrador&&ses.borrador.nombre)||ses.nombre||"").trim();
+  if(!nombre) nombre = (ses.tipo==="gym"?"Día ":"Sesión ")+(ses.orden||"?");
+  return "Semana "+ses.semana+" ("+(ses.tipo==="gym"?"Gimnasio":"Campo")+"): "+nombre;
+}
+
 async function publicarPendientes(){
+  if(st.publicando) return; // evita publicar dos veces por un doble toque
   var pendientes = st.sesiones.filter(s=>!s.libre && tieneBorador(s));
   if(!pendientes.length) return;
   var uid = st.usuario.uid;
-  for(var ses of pendientes){
-    var datos = ses.borrador ? {
-      nombre: ses.borrador.nombre||"",
-      resumen: ses.borrador.resumen||"",
-      bloques: ses.borrador.bloques||[],
-    } : {};
-    // Guardar versión anterior antes de publicar
-    var prev = await getDoc(doc(db,"sesiones",ses.id));
-    if(prev.exists()){
-      var colVer = collection(doc(db,"sesiones",ses.id),"versiones");
-      var vers = await getDocs(colVer);
-      if(vers.size>=10){
-        var viejas = [...vers.docs].sort((a,b)=>(a.data().guardadoEn?.toMillis()||0)-(b.data().guardadoEn?.toMillis()||0));
-        await deleteDoc(viejas[0].ref);
-      }
-      await addDoc(colVer,{...prev.data(), guardadoEn:serverTimestamp(), guardadoPor:uid});
-    }
-    await updateDoc(doc(db,"sesiones",ses.id),{
-      ...datos,
-      publicado: true,
-      borrador: null,
-      actualizado: serverTimestamp(),
-      actualizadoPor: uid
-    });
-  }
-  await marcarCambio();
-  st.avisoPublicado = true;
-  await cargarSesiones();
+  st.publicando = true;
+  st.avisoPublicado = false;
+  st.errPublicar = null;
   render();
+  try{
+    var res = {publicadas:0, fallidas:[], sinConfirmar:[], avisoWeb:false};
+    for(var i=0; i<pendientes.length; i++){
+      var ses = pendientes[i];
+      var enviado = false; // true cuando la escritura ya salió hacia Firestore
+      try{
+        var datos = ses.borrador ? {
+          nombre: ses.borrador.nombre||"",
+          resumen: ses.borrador.resumen||"",
+          bloques: ses.borrador.bloques||[],
+        } : {};
+        var ref = doc(db,"sesiones",ses.id);
+        var prev = await conLimite(getDoc(ref));
+        if(!prev.exists()) throw {code:"sesion-inexistente"};
+        // Versión anterior y publicación van juntas: o se guardan las dos o ninguna.
+        // Las versiones viejas no se borran, se acumulan.
+        var lote = writeBatch(db);
+        lote.set(doc(collection(ref,"versiones")), {...prev.data(), guardadoEn:serverTimestamp(), guardadoPor:uid});
+        lote.update(ref, {
+          ...datos,
+          publicado: true,
+          borrador: null,
+          actualizado: serverTimestamp(),
+          actualizadoPor: uid
+        });
+        enviado = true;
+        await conLimite(lote.commit());
+        res.publicadas++;
+      }catch(e){
+        console.error("publicarPendientes", ses.id, e);
+        var sinRespuesta = e && e.code==="tiempo-agotado";
+        if(sinRespuesta && enviado){
+          // La escritura puede completarse más tarde: no se sabe si se publicó
+          res.sinConfirmar.push({etiqueta:etiquetaSesion(ses)});
+        } else {
+          res.fallidas.push({etiqueta:etiquetaSesion(ses), motivo:motivoFallo(e), inexistente:e&&e.code==="sesion-inexistente"});
+        }
+        if(sinRespuesta){
+          // No hacer esperar el tiempo límite por cada una de las que faltan
+          pendientes.slice(i+1).forEach(s=>res.fallidas.push({etiqueta:etiquetaSesion(s), motivo:"no se intentó porque la conexión no respondía"}));
+          break;
+        }
+      }
+    }
+    // Avisar a la web de los chicos que hay cambios
+    if(res.publicadas || res.sinConfirmar.length){
+      try{ res.avisoWeb = !(await conLimite(marcarCambio())); }
+      catch(e){ res.avisoWeb = true; }
+    }
+    if(res.fallidas.length || res.sinConfirmar.length || res.avisoWeb){
+      st.errPublicar = res;
+      render(); // mostrar el error antes de recargar la lista
+      var aviso = document.querySelector(".aviso-pub.error");
+      if(aviso) aviso.scrollIntoView({block:"center"});
+    } else {
+      st.avisoPublicado = true;
+    }
+    try{ await conLimite(cargarSesiones()); }
+    catch(e){ console.error("publicarPendientes: recarga", e); }
+  }finally{
+    st.publicando = false;
+    render();
+  }
+}
+
+// Cartel de error de publicación; queda hasta que se cierra
+function avisoErrorPublicar(r){
+  var lista = items=>'<ul>'+items.map(t=>'<li>'+esc(t)+'</li>').join("")+'</ul>';
+  var titulo = r.publicadas===1 ? "Se publicó 1 sesión."
+    : r.publicadas>1 ? "Se publicaron "+r.publicadas+" sesiones."
+    : r.sinConfirmar.length ? "No se pudo confirmar ninguna publicación."
+    : "No se publicó ninguna sesión.";
+  var h = '<div class="aviso-pub error" role="alert"><div><strong>'+esc(titulo)+'</strong>';
+  if(r.fallidas.length){
+    h += '<p>No se publicaron:</p>'+lista(r.fallidas.map(f=>f.etiqueta+" — "+f.motivo))+
+      '<p>'+(r.fallidas.some(f=>f.inexistente)
+        ? "Salvo las que ya no existen, tus cambios siguen guardados como borrador."
+        : "Tus cambios siguen guardados como borrador.")+'</p>';
+  }
+  if(r.sinConfirmar.length){
+    h += '<p>Sin confirmar (la conexión no respondió a tiempo):</p>'+lista(r.sinConfirmar.map(f=>f.etiqueta))+
+      '<p>Puede que se publiquen más tarde. No cierres ni recargues la página hasta tener buena señal, y revisá su estado antes de volver a publicar.</p>';
+  }
+  if(r.avisoWeb){
+    h += '<p>'+(r.publicadas
+      ? "Las sesiones se publicaron, pero la web de los chicos podría no actualizarse. Avisale al admin o publicá otro cambio."
+      : "Tampoco se pudo confirmar el aviso para actualizar la web de los chicos. Si la sesión figura publicada y no la ven, avisale al admin o publicá otro cambio.")+'</p>';
+  }
+  return h+'</div><button data-act="cerrar-error-pub" aria-label="Cerrar">✕</button></div>';
 }
 
 // ── NUEVA SESIÓN ──────────────────────────────────────────
@@ -1859,6 +1968,7 @@ function onClickApp(ev){
   if(d.act==="abrir-sem-panel"){ st.panel={tipo:"sem"}; render(); return; }
   if(d.act==="cerrar-panel"||d.act==="cerrar-aviso"){ st.panel=null; st.avisoPublicado=false; render(); return; }
   if(d.act==="cerrar-aviso"){ st.avisoPublicado=false; render(); return; }
+  if(d.act==="cerrar-error-pub"){ st.errPublicar=null; render(); return; }
 
   // Clic en overlay del panel
   if(t.id==="panel-bg"){ st.panel=null; render(); return; }
@@ -1951,8 +2061,9 @@ async function restaurarSesion(id){
   await cargarPapelera(); render();
 }
 
+// Devuelve false si falló (quien no necesita saberlo ignora el resultado)
 async function marcarCambio(){
-  try{ await setDoc(doc(db,"config/estado"),{ultimoCambio:serverTimestamp()},{merge:true}); }catch(e){}
+  try{ await setDoc(doc(db,"config/estado"),{ultimoCambio:serverTimestamp()},{merge:true}); return true; }catch(e){ return false; }
 }
 
 function generarSemanas(cfg, cat){

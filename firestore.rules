@@ -79,13 +79,15 @@ service cloud.firestore {
     // ── semanas ───────────────────────────────────────────────
     match /semanas/{semId} {
       allow read:  if tieneCat(resource.data.categoria);
-      allow write: if tieneCat(request.resource.data.categoria);
+      allow create, update: if tieneCat(request.resource.data.categoria);
+      allow delete: if esAdmin();
     }
 
     // ── tablas ────────────────────────────────────────────────
     match /tablas/{cat} {
       allow read:  if tieneCat(cat);
-      allow write: if tieneCat(cat);
+      allow create, update: if tieneCat(cat);
+      allow delete: if esAdmin();
     }
 
     // ── sesiones ──────────────────────────────────────────────
